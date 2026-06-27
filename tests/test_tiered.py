@@ -82,6 +82,66 @@ async def test_stampede_protection():
 
 
 @pytest.mark.asyncio
+async def test_backfill_preserves_ttl():
+    """Backfilled faster layers must inherit the source layer's remaining TTL,
+    not become permanent entries that outlive the value they mirror."""
+    l1 = MemoryBackend(MemoryConfig(maxsize=64))
+    l2 = MemoryBackend(MemoryConfig(maxsize=256))
+    cache = TieredCache([l1, l2])
+
+    await l2.set("key", "val", ttl=100)
+    await cache.get("key")  # triggers backfill into L1
+
+    _, remaining = await l1.get_with_ttl("key")
+    assert remaining is not None
+    assert 0 < remaining <= 100
+
+
+@pytest.mark.asyncio
+async def test_backfill_no_ttl_when_source_permanent():
+    """A permanent (no-TTL) source entry should backfill without an expiry."""
+    l1 = MemoryBackend(MemoryConfig(maxsize=64))
+    l2 = MemoryBackend(MemoryConfig(maxsize=256))
+    cache = TieredCache([l1, l2])
+
+    await l2.set("key", "val")  # no TTL
+    await cache.get("key")
+
+    _, remaining = await l1.get_with_ttl("key")
+    assert remaining is None
+
+
+@pytest.mark.asyncio
+async def test_stored_none_is_found_not_treated_as_miss():
+    """A None stored in a lower layer must be returned as a hit and backfilled,
+    not skipped as if the layer missed."""
+    from cachestack import MISSING
+
+    l1 = MemoryBackend(MemoryConfig(maxsize=64))
+    l2 = MemoryBackend(MemoryConfig(maxsize=256))
+    cache = TieredCache([l1, l2])
+
+    await l2.set("key", None)
+    value, _ = await cache.get_with_ttl("key")
+    assert value is None
+    assert value is not MISSING
+    # backfilled into L1 as a real value
+    assert await l1.exists("key") is True
+
+
+@pytest.mark.asyncio
+async def test_lock_table_is_bounded():
+    """The per-key lock table must not grow without bound across many keys."""
+    l1 = MemoryBackend(MemoryConfig(maxsize=64))
+    cache = TieredCache([l1], max_locks=50)
+
+    for i in range(1000):
+        await cache.get(f"missing-{i}")
+
+    assert len(cache._locks) <= 50
+
+
+@pytest.mark.asyncio
 async def test_stats(tiered_cache):
     cache, _, _ = tiered_cache
     await cache.set("k", "v")

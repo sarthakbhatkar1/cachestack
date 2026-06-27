@@ -80,10 +80,40 @@ async def test_lru_eviction():
     # Access 'a' to make 'b' the LRU
     await cache.get("a")
     await cache.get("c")
-    # Add a 4th item — 'b' should be evicted
+    # Add a 4th item - 'b' should be evicted
     await cache.set("d", 4)
     result_b = await cache.get("b")
     assert result_b is None
+
+
+@pytest.mark.asyncio
+async def test_none_is_a_real_value(memory_cache):
+    """A stored None must be a hit, distinguishable from a miss."""
+    await memory_cache.set("k", None)
+    assert await memory_cache.get("k") is None
+    assert await memory_cache.exists("k") is True
+    assert await memory_cache.exists("never_set") is False
+
+
+@pytest.mark.asyncio
+async def test_get_with_ttl_distinguishes_miss_from_none(memory_cache):
+    from cachestack import MISSING
+
+    await memory_cache.set("stored_none", None)
+    value, _ = await memory_cache.get_with_ttl("stored_none")
+    assert value is None  # hit holding None
+
+    value, _ = await memory_cache.get_with_ttl("absent")
+    assert value is MISSING  # genuine miss
+
+
+@pytest.mark.asyncio
+async def test_ttl_zero_means_no_expiry_not_default():
+    """ttl=0 must not silently inherit the config default TTL."""
+    cache = MemoryBackend(MemoryConfig(policy="lru", maxsize=128, ttl=1))
+    await cache.set("k", "v", ttl=0)  # explicit 0 overrides the 1s default
+    await asyncio.sleep(1.2)
+    assert await cache.get("k") == "v"  # still present: 0 == no expiry
 
 
 @pytest.mark.asyncio

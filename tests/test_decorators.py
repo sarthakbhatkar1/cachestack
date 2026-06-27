@@ -93,6 +93,23 @@ async def test_invalidate_decorator():
     assert not await cache.exists("user:1")
 
 
+@pytest.mark.asyncio
+async def test_cached_none_return_is_cached():
+    """A function returning None should be cached, not re-run every call."""
+    cache = MemoryBackend()
+    call_count = 0
+
+    @cached(cache=cache, ttl=60)
+    async def fetch(x: int):
+        nonlocal call_count
+        call_count += 1
+        return None
+
+    assert await fetch(1) is None
+    assert await fetch(1) is None
+    assert call_count == 1  # cached despite being None
+
+
 def test_cached_sync_function():
     cache = MemoryBackend()
     call_count = 0

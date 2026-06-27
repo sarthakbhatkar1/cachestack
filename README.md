@@ -13,15 +13,15 @@ CacheStack is a modern Python caching library with a unified API across **Memory
 
 ## ✨ Features
 
-- **Unified API** — same interface across all backends
-- **Async-native** — built for `asyncio` from the ground up
-- **Tiered caching** — L1 memory → L2 file/Redis → L3 Postgres with automatic backfill
-- **Stampede protection** — per-key async locks prevent thundering herd
-- **Flexible decorators** — `@cached` and `@invalidate` for sync and async functions
-- **Pluggable serializers** — Pickle (default), JSON, Msgpack — supported across all backends
-- **File cache** — zero-dependency persistent cache, BlackDuck safe, atomic writes, Windows-safe
-- **BlackDuck-friendly** — MIT license, clean SPDX metadata, no ambiguous dependencies
-- **Observability** — per-backend and per-layer hit/miss/error stats
+- **Unified API** - same interface across all backends
+- **Async-native** - built for `asyncio` from the ground up
+- **Tiered caching** - L1 memory → L2 file/Redis → L3 Postgres with automatic backfill
+- **Stampede protection** - per-key async locks prevent thundering herd
+- **Flexible decorators** - `@cached` and `@invalidate` for sync and async functions
+- **Pluggable serializers** - Pickle (default), JSON, Msgpack - supported across all backends
+- **File cache** - zero-dependency persistent cache, BlackDuck safe, atomic writes, Windows-safe
+- **BlackDuck-friendly** - MIT license, clean SPDX metadata, no ambiguous dependencies
+- **Observability** - per-backend and per-layer hit/miss/error stats
 
 ---
 
@@ -42,7 +42,7 @@ pip install cachestack[msgpack]     # Msgpack serializer
 pip install cachestack[all]         # Everything
 ```
 
-> **Note:** `FileBackend` requires no extra install — it uses Python stdlib only.
+> **Note:** `FileBackend` requires no extra install - it uses Python stdlib only.
 
 ---
 
@@ -62,7 +62,7 @@ user = await cache.get("user:1")
 ```python
 from cachestack import FileBackend, FileConfig
 
-# Zero dependencies — pure Python stdlib, BlackDuck safe
+# Zero dependencies - pure Python stdlib, BlackDuck safe
 # Supports any Python object via Pickle (default serializer)
 cache = FileBackend(FileConfig(
     directory="./cache",
@@ -70,7 +70,7 @@ cache = FileBackend(FileConfig(
     namespace="myapp",
 ))
 
-# Cache any Python object — datetime, sets, custom classes all work
+# Cache any Python object - datetime, sets, custom classes all work
 import datetime
 await cache.set("ts", datetime.datetime.now())
 await cache.set("report", report_data, ttl=86400)
@@ -131,7 +131,7 @@ value = await cache.get("key")
 
 ## 🗂️ Tiered Caching
 
-CacheStack's most powerful feature. Stack backends from fastest to slowest — reads check L1 first and automatically backfill faster layers on a miss.
+CacheStack's most powerful feature. Stack backends from fastest to slowest - reads check L1 first and automatically backfill faster layers on a miss. Backfilled layers inherit the source layer's **remaining TTL**, so a fast layer never serves a value the slow layer already considers expired.
 
 ```python
 from cachestack import (
@@ -173,7 +173,7 @@ value = await cache.get("key")  # Checks L1 → L2 → L3, backfills on miss
 
 ## 🎨 Decorators
 
-### `@cached` — Cache function return values
+### `@cached` - Cache function return values
 
 Works on both **sync and async** functions.
 
@@ -203,7 +203,7 @@ def compute_expensive(x: int):
     return x ** 3
 ```
 
-### `@invalidate` — Bust the cache on writes
+### `@invalidate` - Bust the cache on writes
 
 ```python
 from cachestack import invalidate
@@ -235,10 +235,10 @@ All backends support pluggable serializers. `FileBackend` defaults to `PickleSer
 from cachestack import FileBackend, FileConfig, RedisBackend, RedisConfig
 from cachestack import JsonSerializer, MsgpackSerializer
 
-# File cache with JSON — human-readable files on disk
+# File cache with JSON - human-readable files on disk
 cache = FileBackend(FileConfig(directory="./cache", serializer=JsonSerializer()))
 
-# Redis with Msgpack — compact binary, fast for high throughput
+# Redis with Msgpack - compact binary, fast for high throughput
 cache = RedisBackend(RedisConfig(serializer=MsgpackSerializer()))  # needs cachestack[msgpack]
 ```
 
@@ -303,12 +303,12 @@ stats = await tiered.stats()
 
 ---
 
-## 🛡️ File Cache — Production Notes
+## 🛡️ File Cache - Production Notes
 
 `FileBackend` was built with four specific production concerns addressed:
 
 **1. Any Python object (not just JSON)**
-The default `PickleSerializer` supports `datetime`, `set`, custom classes — anything picklable. Switch to `JsonSerializer` only if you need human-readable files.
+The default `PickleSerializer` supports `datetime`, `set`, custom classes - anything picklable. Switch to `JsonSerializer` only if you need human-readable files.
 ```python
 # ✅ All of these work out of the box
 await cache.set("ts", datetime.datetime.now())
@@ -327,10 +327,10 @@ cache = FileBackend(FileConfig(directory="./cache", auto_purge_interval=3600))
 ```
 
 **3. Windows concurrent write safety**
-All writes use atomic `temp file → os.replace()` to avoid `PermissionError` under concurrent access on Windows.
+All writes use atomic `temp file → os.replace()`. Because Windows can still raise `PermissionError` (WinError 5) when the destination is briefly locked by a concurrent reader or writer, the rename is retried with a short exponential backoff - so concurrent writes to the same key succeed instead of erroring.
 
 **4. Windows path safety**
-The cache directory is resolved to an absolute path at startup — no silent failures from deeply nested relative paths.
+The cache directory is resolved to an absolute path at startup - no silent failures from deeply nested relative paths.
 
 ---
 
@@ -352,7 +352,7 @@ except CacheError as e:
 Use `silent=True` on any backend config to suppress errors and return `None` instead of raising:
 
 ```python
-# Never raises — returns None on any error
+# Never raises - returns None on any error
 cache = FileBackend(FileConfig(directory="./cache", silent=True))
 cache = RedisBackend(RedisConfig(dsn="redis://localhost", silent=True))
 ```
@@ -361,7 +361,7 @@ cache = RedisBackend(RedisConfig(dsn="redis://localhost", silent=True))
 
 ## 🔌 Writing a Custom Backend
 
-Implement `BaseCache` and CacheStack will treat your backend like any built-in one — including full `TieredCache` support.
+Implement `BaseCache` and CacheStack will treat your backend like any built-in one - including full `TieredCache` support.
 
 ```python
 from cachestack.base import BaseCache
@@ -387,8 +387,7 @@ cache = TieredCache([MemoryBackend(), MyCustomBackend()])
 pip install pytest pytest-asyncio cachetools
 pytest tests/ -v
 
-# Expected: 36 passed
-# (24 core tests + 12 file backend tests)
+# Expected: 52 passed
 ```
 
 ---
@@ -414,13 +413,13 @@ Contributions are welcome!
 1. Fork the repo on GitHub
 2. Create a branch: `git checkout -b feature/my-feature`
 3. Add tests for your change
-4. Run `pytest tests/ -v` and ensure all 36 tests pass
+4. Run `pytest tests/ -v` and ensure all 52 tests pass
 5. Open a Pull Request with a clear description
 
 ---
 
 ## 📄 License
 
-MIT — see [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE).
 
 ---

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cachestack"
-version = "0.1.0"
+version = "0.2.0"
 description = "A modern, async-first, multi-backend Python caching library."
 readme = "README.md"
 license = { text = "MIT" }
@@ -46,10 +46,10 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/sarthakbhatkar/cachestack"
-Repository = "https://github.com/sarthakbhatkar/cachestack"
-Issues = "https://github.com/sarthakbhatkar/cachestack/issues"
-Changelog = "https://github.com/sarthakbhatkar/cachestack/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/sarthakbhatkar1/cachestack"
+Repository = "https://github.com/sarthakbhatkar1/cachestack"
+Issues = "https://github.com/sarthakbhatkar1/cachestack/issues"
+Changelog = "https://github.com/sarthakbhatkar1/cachestack/blob/master/CHANGELOG.md"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -63,6 +63,7 @@ include = [
     "cachestack/",
     "tests/",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "pyproject.toml",
 ]

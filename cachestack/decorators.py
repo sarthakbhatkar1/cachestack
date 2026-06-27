@@ -12,7 +12,7 @@ import functools
 import inspect
 from typing import Any, Callable, Optional
 
-from cachestack.base import BaseCache
+from cachestack.base import MISSING, BaseCache
 
 
 def _default_key_builder(func: Callable, args: tuple, kwargs: dict) -> str:
@@ -66,8 +66,8 @@ def cached(
         @functools.wraps(func)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
             key = _key_builder(func, args, kwargs)
-            cached_value = await cache.get(key)
-            if cached_value is not None:
+            cached_value, _ = await cache.get_with_ttl(key)
+            if cached_value is not MISSING:
                 return cached_value
             result = await func(*args, **kwargs)
             if condition is None or condition(result):
@@ -91,8 +91,8 @@ def cached(
                 else:
                     return asyncio.run(coro)
 
-            cached_value = run_coro(cache.get(key))
-            if cached_value is not None:
+            cached_value, _ = run_coro(cache.get_with_ttl(key))
+            if cached_value is not MISSING:
                 return cached_value
             result = func(*args, **kwargs)
             if condition is None or condition(result):

@@ -2,16 +2,18 @@
 File-based cache backend using Python stdlib only.
 
 Stores cached values as serialized files on disk, organized in sharded
-directories to avoid filesystem limits. Zero third-party dependencies —
+directories to avoid filesystem limits. Zero third-party dependencies -
 completely BlackDuck safe.
 
 Fixes applied vs naive implementation:
-  1. Pluggable serializers  — supports Pickle (default), JSON, Msgpack
+  1. Pluggable serializers  - supports Pickle (default), JSON, Msgpack
                               so any Python object can be cached safely.
-  2. Automatic expiry purge — schedule purge_expired() to avoid disk bloat.
-  3. Windows write safety   — atomic write via a temp file + os.replace()
-                              eliminates PermissionError on concurrent writes.
-  4. Windows path safety    — resolves the cache directory to an absolute path
+  2. Automatic expiry purge - schedule purge_expired() to avoid disk bloat.
+  3. Windows write safety   - atomic write via a temp file + os.replace(),
+                              with a bounded retry on the rename to ride out the
+                              transient PermissionError Windows raises when the
+                              destination is briefly locked under concurrent writes.
+  4. Windows path safety    - resolves the cache directory to an absolute path
                               early so deeply nested paths don't silently fail.
 
 Directory structure:
@@ -33,9 +35,9 @@ import shutil
 import tempfile
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-from cachestack.base import BaseCache, CacheError
+from cachestack.base import MISSING, BaseCache, CacheError
 from cachestack.serializers import BaseSerializer, PickleSerializer
 
 
@@ -72,7 +74,7 @@ class FileBackend(BaseCache):
 
     Production fixes built in:
       - Pluggable serializers: cache any Python object, not just JSON types
-      - Atomic writes via temp file + os.replace() — safe on Windows
+      - Atomic writes via temp file + os.replace() - safe on Windows
       - Namespace isolation: multiple apps can share the same directory
       - purge_expired(): proactively reclaim disk space
       - auto_purge_interval: passive background purge on every N seconds of writes
@@ -85,7 +87,7 @@ class FileBackend(BaseCache):
         await cache.set("key", {"data": 123})
         value = await cache.get("key")
 
-        # Cache any Python object — not just JSON types
+        # Cache any Python object - not just JSON types
         import datetime
         await cache.set("ts", datetime.datetime.now())
 
@@ -125,13 +127,19 @@ class FileBackend(BaseCache):
         On Windows, writing directly to a file that may be open by another
         thread or process raises PermissionError. Writing to a sibling temp
         file and renaming is atomic on all platforms and avoids this entirely.
+
+        Windows caveat: os.replace() (MoveFileEx) itself fails with
+        PermissionError (WinError 5) when another handle is open on the
+        *destination* - which happens under concurrent writes to the same key.
+        We retry the rename a few times with a short backoff to ride out the
+        brief window in which a competing reader/writer holds the target.
         """
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_path = tempfile.mkstemp(dir=str(path.parent))
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
-            os.replace(tmp_path, str(path))
+            self._replace_with_retry(tmp_path, str(path))
         except Exception:
             try:
                 os.unlink(tmp_path)
@@ -139,49 +147,41 @@ class FileBackend(BaseCache):
                 pass
             raise
 
+    @staticmethod
+    def _replace_with_retry(
+        src: str, dst: str, attempts: int = 10, base_delay: float = 0.001
+    ) -> None:
+        """
+        os.replace() with bounded retry on Windows PermissionError.
+
+        On Windows the destination may be transiently locked by a concurrent
+        reader or another writer's rename. Retry with exponential backoff and
+        re-raise the last error if the file stays locked.
+        """
+        for i in range(attempts):
+            try:
+                os.replace(src, dst)
+                return
+            except PermissionError:
+                if i == attempts - 1:
+                    raise
+                time.sleep(base_delay * (2 ** i))
+
     # ─── Sync internals (offloaded to thread executor) ───────────────────
 
     def _sync_get(self, key: str) -> Optional[Any]:
-        data_path = self._data_path(key)
-        meta_path = self._meta_path(key)
-
-        if not data_path.exists():
-            self._misses += 1
-            return None
-
-        # Check TTL sidecar
-        try:
-            if meta_path.exists():
-                expires_at = float(meta_path.read_text(encoding="utf-8").strip())
-                if time.time() > expires_at:
-                    data_path.unlink(missing_ok=True)
-                    meta_path.unlink(missing_ok=True)
-                    self._misses += 1
-                    return None
-        except Exception:
-            pass  # Corrupt meta — still attempt to return value
-
-        try:
-            raw = data_path.read_bytes()
-            # FIX 1: pluggable serializer — supports any Python object
-            value = self._config.serializer.loads(raw)
-            self._hits += 1
-            return value
-        except Exception as e:
-            self._errors += 1
-            if self._config.silent:
-                return None
-            raise CacheError(f"FileBackend get failed for key '{key}': {e}") from e
+        value, _ = self._sync_get_with_ttl(key)
+        return None if value is MISSING else value
 
     def _sync_set(self, key: str, value: Any, ttl: Optional[int] = None) -> None:
         data_path = self._data_path(key)
         meta_path = self._meta_path(key)
-        effective_ttl = ttl or self._config.ttl
+        effective_ttl = ttl if ttl is not None else self._config.ttl
 
         try:
             # FIX 1: serialize with pluggable serializer
             raw = self._config.serializer.dumps(value)
-            # FIX 3: atomic write — no PermissionError on concurrent Windows writes
+            # FIX 3: atomic write - no PermissionError on concurrent Windows writes
             self._atomic_write(data_path, raw)
 
             if effective_ttl:
@@ -196,19 +196,56 @@ class FileBackend(BaseCache):
                 return
             raise CacheError(f"FileBackend set failed for key '{key}': {e}") from e
 
-        # FIX 2: optional auto-purge — prevents unbounded disk growth
+        # FIX 2: optional auto-purge - prevents unbounded disk growth
         self._write_count += 1
         interval = self._config.auto_purge_interval
         if interval and (time.time() - self._last_purge) >= interval:
             self._sync_purge_expired()
             self._last_purge = time.time()
 
+    def _sync_get_with_ttl(self, key: str) -> Tuple[Any, Optional[float]]:
+        """Miss-aware lookup: returns (MISSING, None) on a true miss so a stored
+        None is reported as a hit, plus the remaining TTL from the .meta sidecar."""
+        data_path = self._data_path(key)
+        meta_path = self._meta_path(key)
+
+        if not data_path.exists():
+            self._misses += 1
+            return MISSING, None
+
+        # Check TTL sidecar
+        remaining: Optional[float] = None
+        try:
+            if meta_path.exists():
+                expires_at = float(meta_path.read_text(encoding="utf-8").strip())
+                if time.time() > expires_at:
+                    data_path.unlink(missing_ok=True)
+                    meta_path.unlink(missing_ok=True)
+                    self._misses += 1
+                    return MISSING, None
+                remaining = max(0.0, expires_at - time.time())
+        except Exception:
+            pass  # Corrupt meta - still attempt to return value
+
+        try:
+            raw = data_path.read_bytes()
+            # FIX 1: pluggable serializer - supports any Python object
+            value = self._config.serializer.loads(raw)
+            self._hits += 1
+            return value, remaining
+        except Exception as e:
+            self._errors += 1
+            if self._config.silent:
+                return MISSING, None
+            raise CacheError(f"FileBackend get failed for key '{key}': {e}") from e
+
     def _sync_delete(self, key: str) -> None:
         self._data_path(key).unlink(missing_ok=True)
         self._meta_path(key).unlink(missing_ok=True)
 
     def _sync_exists(self, key: str) -> bool:
-        return self._sync_get(key) is not None
+        value, _ = self._sync_get_with_ttl(key)
+        return value is not MISSING
 
     def _sync_clear(self) -> None:
         shutil.rmtree(str(self._base), ignore_errors=True)
@@ -231,7 +268,7 @@ class FileBackend(BaseCache):
         return count
 
     def _sync_size(self) -> int:
-        """Count data files only — excludes .meta sidecars."""
+        """Count data files only - excludes .meta sidecars."""
         return sum(
             1 for f in self._base.rglob("*")
             if f.is_file() and f.suffix != ".meta"
@@ -248,6 +285,11 @@ class FileBackend(BaseCache):
         """Store a value by key."""
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(None, self._sync_set, key, value, ttl)
+
+    async def get_with_ttl(self, key: str) -> Tuple[Optional[Any], Optional[float]]:
+        """Retrieve a value with its remaining TTL (for TieredCache backfill)."""
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self._sync_get_with_ttl, key)
 
     async def delete(self, key: str) -> None:
         """Delete a key and its TTL metadata."""

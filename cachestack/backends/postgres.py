@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-from cachestack.base import BaseCache, BackendUnavailableError, CacheError
+from cachestack.base import MISSING, BaseCache, BackendUnavailableError, CacheError
 from cachestack.serializers import BaseSerializer, PickleSerializer
 
 
@@ -145,7 +145,7 @@ class PostgresBackend(BaseCache):
         try:
             pool = await self._get_pool()
             raw = self._config.serializer.dumps(value)
-            effective_ttl = ttl or self._config.ttl
+            effective_ttl = ttl if ttl is not None else self._config.ttl
             expires_at = None
             if effective_ttl:
                 import datetime
@@ -174,6 +174,50 @@ class PostgresBackend(BaseCache):
                 return
             raise CacheError(f"PostgresBackend set failed: {e}") from e
 
+    async def get_with_ttl(self, key: str) -> Tuple[Any, Optional[float]]:
+        """Miss-aware lookup with remaining TTL (for TieredCache backfill).
+
+        Reads value and expires_at in one round-trip. Returns the MISSING
+        sentinel on a true miss so a stored None counts as a hit; a NULL
+        expires_at (no expiry) is reported as an unknown TTL (None). Expired
+        rows are deleted and reported as a miss, mirroring get().
+        """
+        try:
+            pool = await self._get_pool()
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    f"""
+                    SELECT value, expires_at
+                    FROM {self._config.table}
+                    WHERE key = $1
+                    """,
+                    self._prefixed(key),
+                )
+                if row is None:
+                    self._misses += 1
+                    return MISSING, None
+                remaining: Optional[float] = None
+                if row["expires_at"] is not None:
+                    import datetime
+                    now = datetime.datetime.now(datetime.timezone.utc)
+                    if row["expires_at"] < now:
+                        await conn.execute(
+                            f"DELETE FROM {self._config.table} WHERE key = $1",
+                            self._prefixed(key),
+                        )
+                        self._misses += 1
+                        return MISSING, None
+                    remaining = (row["expires_at"] - now).total_seconds()
+                self._hits += 1
+                return self._config.serializer.loads(bytes(row["value"])), remaining
+        except (BackendUnavailableError, ImportError):
+            raise
+        except Exception as e:
+            self._errors += 1
+            if self._config.silent:
+                return MISSING, None
+            raise CacheError(f"PostgresBackend get_with_ttl failed: {e}") from e
+
     async def delete(self, key: str) -> None:
         """Delete a key."""
         try:
@@ -192,8 +236,9 @@ class PostgresBackend(BaseCache):
             raise CacheError(f"PostgresBackend delete failed: {e}") from e
 
     async def exists(self, key: str) -> bool:
-        """Check if a key exists and is not expired."""
-        return (await self.get(key)) is not None
+        """Check if a key exists and is not expired (a stored None counts)."""
+        value, _ = await self.get_with_ttl(key)
+        return value is not MISSING
 
     async def clear(self) -> None:
         """Delete all keys under this namespace."""

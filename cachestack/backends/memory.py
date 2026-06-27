@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from dataclasses import dataclass
+from typing import Any, Dict, Optional, Tuple
 
-from cachestack.base import BaseCache, BackendUnavailableError, CacheError
+from cachestack.base import MISSING, BaseCache, CacheError
 
 
 @dataclass
@@ -19,7 +19,7 @@ class MemoryConfig:
     """Configuration for the in-memory backend.
 
     Attributes:
-        policy: Eviction policy — 'lru', 'ttl', or 'lfu'.
+        policy: Eviction policy - 'lru', 'ttl', or 'lfu'.
         maxsize: Maximum number of items to store.
         ttl: Default time-to-live in seconds. Only used when policy='ttl'.
         silent: If True, suppress errors and return None instead of raising.
@@ -95,44 +95,53 @@ class MemoryBackend(BaseCache):
                 self._freq.pop(least, None)
 
     async def get(self, key: str) -> Optional[Any]:
-        """Retrieve a value by key."""
+        """Retrieve a value by key. Returns None for a miss or a stored None."""
+        value, _ = await self.get_with_ttl(key)
+        return None if value is MISSING else value
+
+    async def get_with_ttl(self, key: str) -> Tuple[Any, Optional[float]]:
+        """Miss-aware lookup: value is MISSING on a true miss, so a stored None
+        is reported as a hit. Also returns the remaining TTL when tracked."""
         try:
             with self._lock:
                 if self._use_cachetools:
-                    value = self._ct_cache.get(key)
-                    if value is None and key not in self._ct_cache:
-                        self._misses += 1
-                        return None
-                    # Check manual TTL for non-TTLCache
-                    if self._is_expired(key):
+                    present = key in self._ct_cache
+                    if present and self._is_expired(key):
                         del self._ct_cache[key]
                         self._expiry.pop(key, None)
+                        present = False
+                    if not present:
                         self._misses += 1
-                        return None
+                        return MISSING, None
+                    value = self._ct_cache[key]
                     self._hits += 1
-                    return value
                 else:
                     if key not in self._ct_cache or self._is_expired(key):
                         self._ct_cache.pop(key, None)
                         self._expiry.pop(key, None)
                         self._misses += 1
-                        return None
+                        return MISSING, None
                     self._access_counter += 1
                     self._access[key] = self._access_counter
                     self._freq[key] = self._freq.get(key, 0) + 1
+                    value = self._ct_cache[key]
                     self._hits += 1
-                    return self._ct_cache[key]
+
+                remaining: Optional[float] = None
+                if key in self._expiry:
+                    remaining = max(0.0, self._expiry[key] - time.monotonic())
+                return value, remaining
         except Exception as e:
             self._errors += 1
             if self._config.silent:
-                return None
+                return MISSING, None
             raise CacheError(f"MemoryBackend get failed: {e}") from e
 
     async def set(self, key: str, value: Any, ttl: Optional[int] = None) -> None:
         """Store a value by key."""
         try:
             with self._lock:
-                effective_ttl = ttl or self._config.ttl
+                effective_ttl = ttl if ttl is not None else self._config.ttl
                 if self._use_cachetools:
                     self._ct_cache[key] = value
                     if effective_ttl and not hasattr(self._ct_cache, 'timer'):
@@ -169,9 +178,9 @@ class MemoryBackend(BaseCache):
             raise CacheError(f"MemoryBackend delete failed: {e}") from e
 
     async def exists(self, key: str) -> bool:
-        """Check if a key exists."""
-        value = await self.get(key)
-        return value is not None
+        """Check if a key exists (a stored None still counts as present)."""
+        value, _ = await self.get_with_ttl(key)
+        return value is not MISSING
 
     async def clear(self) -> None:
         """Clear all entries."""

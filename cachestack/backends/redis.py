@@ -5,9 +5,9 @@ Redis cache backend using redis.asyncio.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-from cachestack.base import BaseCache, BackendUnavailableError, CacheError
+from cachestack.base import MISSING, BaseCache, BackendUnavailableError, CacheError
 from cachestack.serializers import BaseSerializer, PickleSerializer
 
 
@@ -89,7 +89,7 @@ class RedisBackend(BaseCache):
         try:
             client = await self._get_client()
             raw = self._config.serializer.dumps(value)
-            effective_ttl = ttl or self._config.ttl
+            effective_ttl = ttl if ttl is not None else self._config.ttl
             if effective_ttl:
                 await client.setex(self._prefixed(key), effective_ttl, raw)
             else:
@@ -101,6 +101,29 @@ class RedisBackend(BaseCache):
             if self._config.silent:
                 return
             raise CacheError(f"RedisBackend set failed: {e}") from e
+
+    async def get_with_ttl(self, key: str) -> Tuple[Any, Optional[float]]:
+        """Miss-aware lookup: value is MISSING on a true miss (a stored None is a
+        hit, since None is serialized to bytes). Remaining TTL via the TTL command;
+        a non-positive reply (no expiry) is reported as unknown (None)."""
+        try:
+            client = await self._get_client()
+            raw = await client.get(self._prefixed(key))
+            if raw is None:
+                self._misses += 1
+                return MISSING, None
+            self._hits += 1
+            value = self._config.serializer.loads(raw)
+            ttl = await client.ttl(self._prefixed(key))
+            remaining = float(ttl) if ttl is not None and ttl > 0 else None
+            return value, remaining
+        except (BackendUnavailableError, ImportError):
+            raise
+        except Exception as e:
+            self._errors += 1
+            if self._config.silent:
+                return MISSING, None
+            raise CacheError(f"RedisBackend get_with_ttl failed: {e}") from e
 
     async def delete(self, key: str) -> None:
         """Delete a key."""
