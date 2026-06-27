@@ -5,9 +5,9 @@ Memcached cache backend using aiomcache.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-from cachestack.base import BaseCache, BackendUnavailableError, CacheError
+from cachestack.base import MISSING, BaseCache, BackendUnavailableError, CacheError
 from cachestack.serializers import BaseSerializer, PickleSerializer
 
 
@@ -91,8 +91,9 @@ class MemcachedBackend(BaseCache):
         try:
             client = await self._get_client()
             raw = self._config.serializer.dumps(value)
-            effective_ttl = ttl or self._config.ttl or 0
-            await client.set(self._prefixed(key), raw, exptime=effective_ttl)
+            effective_ttl = ttl if ttl is not None else self._config.ttl
+            # Memcached exptime: 0 means "never expire".
+            await client.set(self._prefixed(key), raw, exptime=effective_ttl or 0)
         except (BackendUnavailableError, ImportError):
             raise
         except Exception as e:
@@ -114,9 +115,30 @@ class MemcachedBackend(BaseCache):
                 return
             raise CacheError(f"MemcachedBackend delete failed: {e}") from e
 
+    async def get_with_ttl(self, key: str) -> Tuple[Any, Optional[float]]:
+        """Miss-aware lookup: value is MISSING on a true miss, so a stored None
+        is reported as a hit. Memcached exposes no per-key TTL, so remaining is
+        always None (faster layers backfill without inheriting an expiry)."""
+        try:
+            client = await self._get_client()
+            raw = await client.get(self._prefixed(key))
+            if raw is None:
+                self._misses += 1
+                return MISSING, None
+            self._hits += 1
+            return self._config.serializer.loads(raw), None
+        except (BackendUnavailableError, ImportError):
+            raise
+        except Exception as e:
+            self._errors += 1
+            if self._config.silent:
+                return MISSING, None
+            raise CacheError(f"MemcachedBackend get_with_ttl failed: {e}") from e
+
     async def exists(self, key: str) -> bool:
-        """Check if a key exists."""
-        return (await self.get(key)) is not None
+        """Check if a key exists (a stored None still counts as present)."""
+        value, _ = await self.get_with_ttl(key)
+        return value is not MISSING
 
     async def clear(self) -> None:
         """Flush all Memcached entries (note: flushes entire server)."""

@@ -11,6 +11,25 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Tuple
 
 
+class _MissingSentinel:
+    """Singleton marker for 'key absent', distinct from a stored None value.
+
+    Returned by get_with_ttl() so callers can tell a genuine cache miss apart
+    from a key whose stored value is None. Falsy for convenient truth tests.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "MISSING"
+
+    def __bool__(self) -> bool:
+        return False
+
+
+MISSING = _MissingSentinel()
+
+
 class CacheError(Exception):
     """Base exception for all CacheStack errors."""
 
@@ -86,6 +105,29 @@ class BaseCache(ABC):
         Returns:
             Dict with at minimum: backend, hits, misses, errors.
         """
+
+    async def get_with_ttl(self, key: str) -> Tuple[Any, Optional[float]]:
+        """
+        Retrieve a value together with its remaining time-to-live.
+
+        This is the miss-aware primitive: the returned value is the MISSING
+        sentinel on a genuine miss, so a stored None is reported as a hit.
+        Backends that track expiry also report the remaining TTL here, which
+        lets TieredCache preserve expiry when backfilling faster layers.
+
+        The default implementation is built on get() and therefore cannot tell
+        a stored None apart from a miss; backends override it to do so natively.
+
+        Args:
+            key: Cache key.
+
+        Returns:
+            A (value, remaining_ttl_seconds) tuple. value is MISSING on a miss;
+            remaining_ttl is None when the TTL is unknown or the entry never
+            expires.
+        """
+        value = await self.get(key)
+        return (MISSING if value is None else value), None
 
     async def get_many(self, keys: List[str]) -> Dict[str, Optional[Any]]:
         """

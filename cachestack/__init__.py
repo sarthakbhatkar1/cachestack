@@ -1,5 +1,5 @@
 """
-CacheStack — A modern, async-first, multi-backend Python caching library.
+CacheStack - A modern, async-first, multi-backend Python caching library.
 
 Supports Memory, Redis, PostgreSQL, and Memcached backends with a unified API.
 Includes tiered caching, stampede protection, and flexible decorators.
@@ -25,6 +25,7 @@ Tiered caching:
 """
 
 from cachestack.base import (
+    MISSING,
     BaseCache,
     CacheError,
     BackendUnavailableError,
@@ -45,12 +46,13 @@ from cachestack.serializers import (
     MsgpackSerializer,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __author__ = "Sarthak Bhatkar"
 __license__ = "MIT"
 
 __all__ = [
     # Core
+    "MISSING",
     "BaseCache",
     "CacheError",
     "BackendUnavailableError",

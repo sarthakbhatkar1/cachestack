@@ -1,4 +1,4 @@
-"""Tests for FileBackend — covers all four production fixes."""
+"""Tests for FileBackend - covers all four production fixes."""
 
 import asyncio
 import datetime
@@ -6,6 +6,14 @@ import pytest
 
 from cachestack import FileBackend, FileConfig
 from cachestack.serializers import PickleSerializer, JsonSerializer
+
+
+class MyObj:
+    """Module-scope class so instances are picklable by qualified name."""
+    def __init__(self, x):
+        self.x = x
+    def __eq__(self, other):
+        return isinstance(other, MyObj) and self.x == other.x
 
 
 @pytest.fixture
@@ -68,11 +76,11 @@ async def test_ttl_expiry(tmp_path):
     assert await cache.get("key") is None
 
 
-# ─── FIX 1: Pluggable serializer — any Python object ─────────────────────────
+# ─── FIX 1: Pluggable serializer - any Python object ─────────────────────────
 
 @pytest.mark.asyncio
 async def test_pickle_serializer_datetime(tmp_path):
-    """Pickle (default) can cache datetime — JSON cannot."""
+    """Pickle (default) can cache datetime - JSON cannot."""
     cache = FileBackend(FileConfig(directory=str(tmp_path / "cache")))
     now = datetime.datetime(2026, 1, 1, 12, 0, 0)
     await cache.set("ts", now)
@@ -82,7 +90,7 @@ async def test_pickle_serializer_datetime(tmp_path):
 
 @pytest.mark.asyncio
 async def test_pickle_serializer_set(tmp_path):
-    """Pickle can cache Python sets — JSON cannot."""
+    """Pickle can cache Python sets - JSON cannot."""
     cache = FileBackend(FileConfig(directory=str(tmp_path / "cache")))
     data = {1, 2, 3}
     await cache.set("myset", data)
@@ -91,15 +99,13 @@ async def test_pickle_serializer_set(tmp_path):
 
 @pytest.mark.asyncio
 async def test_pickle_serializer_custom_object(tmp_path):
-    """Pickle can cache arbitrary Python objects."""
+    """Pickle can cache arbitrary Python objects.
+
+    The class must be importable by qualified name - pickle stores instances by
+    reference to their class, so a function-local class is unpicklable. MyObj is
+    defined at module scope (see bottom of this file) for exactly that reason.
+    """
     cache = FileBackend(FileConfig(directory=str(tmp_path / "cache")))
-
-    class MyObj:
-        def __init__(self, x):
-            self.x = x
-        def __eq__(self, other):
-            return isinstance(other, MyObj) and self.x == other.x
-
     obj = MyObj(42)
     await cache.set("obj", obj)
     result = await cache.get("obj")
@@ -129,7 +135,7 @@ async def test_serializer_shown_in_stats(tmp_path):
     assert stats["serializer"] == "JsonSerializer"
 
 
-# ─── FIX 2: Disk bloat — purge_expired and auto_purge_interval ───────────────
+# ─── FIX 2: Disk bloat - purge_expired and auto_purge_interval ───────────────
 
 @pytest.mark.asyncio
 async def test_purge_expired(tmp_path):
@@ -157,7 +163,7 @@ async def test_auto_purge_interval(tmp_path):
     assert await cache.get("exp") is None
 
 
-# ─── FIX 3: Windows atomic write — concurrent safety ─────────────────────────
+# ─── FIX 3: Windows atomic write - concurrent safety ─────────────────────────
 
 @pytest.mark.asyncio
 async def test_concurrent_writes_no_corruption(tmp_path):
@@ -190,7 +196,7 @@ async def test_concurrent_mixed_ops(tmp_path):
     assert len(errors) == 0
 
 
-# ─── FIX 4: Windows path safety — absolute path resolution ───────────────────
+# ─── FIX 4: Windows path safety - absolute path resolution ───────────────────
 
 @pytest.mark.asyncio
 async def test_absolute_path_resolution(tmp_path):
